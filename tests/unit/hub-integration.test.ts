@@ -276,8 +276,12 @@ describe("Hub Uptime integration proposal", () => {
       // After the backoff expires the poison event is attempted again and,
       // past the retry cap, quarantined — while the feed keeps it visible.
       // Backoff doubles per attempt (1m,2m,4m,… capped at 60m), so walk the
-      // clock forward until the cap is crossed (bounded loop).
-      for (let minute = 12; minute <= 1020; minute += 2) {
+      // clock forward until the cap is crossed (bounded loop). The 30-minute
+      // step only bounds loop iterations — every crossed gate still attempts
+      // once, so the ladder is identical with far fewer miniflare round trips
+      // (each deliverHubEvents call now also verifies the source pin). The
+      // bound covers ≥10 gates after the 12:00 first-attempt window.
+      for (let minute = 12; minute <= 1422; minute += 30) {
         await deliverHubEvents(
           env,
           10,
