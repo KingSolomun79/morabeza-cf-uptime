@@ -12,6 +12,7 @@ import { logEvent } from "../lib/logging";
 
 export interface HubUptimeEvent {
   version: 1;
+  sourceGeneration: string;
   sequence: number;
   monitorId: string;
   stateVersion: number;
@@ -33,8 +34,14 @@ interface OutboxRow {
 const PAGE = 50;
 const projection =
   "sequence,monitor_id,state_version,kind,occurred_at,monitor_name,reason_code,attempts";
-const mapEvent = (row: OutboxRow): HubUptimeEvent => ({
+export function sourceGeneration(env: Env): string {
+  const value = env.UPTIME_SOURCE_GENERATION;
+  if (!value || !/^[a-zA-Z0-9_-]{16,80}$/.test(value)) throw new Error("Uptime source generation missing or invalid");
+  return value;
+}
+const mapEvent = (row: OutboxRow, generation: string): HubUptimeEvent => ({
   version: 1,
+  sourceGeneration: generation,
   sequence: row.sequence,
   monitorId: row.monitor_id,
   stateVersion: row.state_version,
@@ -69,6 +76,7 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T> {
 
 export async function readHubSummary(env: Env, now = new Date()) {
   if (env.HUB_INTEGRATION_ENABLED !== "true") throw new Error("Hub integration disabled");
+  const generation = sourceGeneration(env);
   const asOf = now.toISOString();
   const dashboard = await getDashboard(env, { now: asOf });
   const state = await getSystemState(env);
@@ -100,7 +108,7 @@ export async function readHubSummary(env: Env, now = new Date()) {
   if (!categoriesLimited) for (const row of tagRows.results) categories[monitorCategory(row.tags_json)]++;
   const down = dashboard.monitors.filter(monitor => monitor.status === "down");
   return {
-    version: 1 as const, asOf, counts: dashboard.counts,
+    version: 1 as const, sourceGeneration: generation, asOf, counts: dashboard.counts,
     categories: categoriesLimited ? null : categories,
     uptime24h: { eligibleChecks: eligible, healthyChecks: healthy,
       percentage: eligible ? Math.round(healthy / eligible * 10_000) / 100 : null },
@@ -118,11 +126,18 @@ export async function readHubSummary(env: Env, now = new Date()) {
 export async function readHubEvents(env: Env, after: number) {
   if (env.HUB_INTEGRATION_ENABLED !== "true") throw new Error("Hub integration disabled");
   if (!Number.isSafeInteger(after) || after < 0) throw new Error("Invalid event cursor");
-  const rows = await env.DB.prepare(
-    "SELECT "+projection+" FROM hub_uptime_outbox WHERE sequence>? ORDER BY sequence LIMIT ?",
-  ).bind(after,PAGE+1).all<OutboxRow>();
-  const items = rows.results.slice(0,PAGE).map(mapEvent);
-  return { version: 1 as const, items, next: items.at(-1)?.sequence ?? after, more: rows.results.length>PAGE };
+  const generation = sourceGeneration(env);
+  // One D1 batch snapshot: page, high-water and exact cursor anchor.
+  const [rows, heads, anchors] = await env.DB.batch<OutboxRow>([
+    env.DB.prepare("SELECT "+projection+" FROM hub_uptime_outbox WHERE sequence>? ORDER BY sequence LIMIT ?").bind(after,PAGE+1),
+    env.DB.prepare("SELECT "+projection+" FROM hub_uptime_outbox ORDER BY sequence DESC LIMIT 1"),
+    env.DB.prepare("SELECT "+projection+" FROM hub_uptime_outbox WHERE sequence=?").bind(after),
+  ]);
+  const items = rows.results.slice(0,PAGE).map(row => mapEvent(row,generation));
+  return { version: 1 as const, sourceGeneration: generation,
+    highWater: heads.results[0]?.sequence ?? 0,
+    anchor: anchors.results[0] ? mapEvent(anchors.results[0],generation) : null,
+    items, next: items.at(-1)?.sequence ?? after, more: rows.results.length>PAGE };
 }
 
 /** Delivery hardening (no head-of-line blocking):
@@ -160,6 +175,7 @@ export async function deliverHubEvents(
     "delivered_at IS NULL AND quarantined_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at<=?1)";
   const selectArgs = [nowIso];
   try {
+    const generation = sourceGeneration(env);
     // Priority first: the freshest undelivered event of the monitor that
     // just transitioned, so a historical backlog cannot delay new downtime.
     const rows: OutboxRow[] = [];
@@ -182,7 +198,7 @@ export async function deliverHubEvents(
     }
     for (const row of rows) {
       try {
-        const result = await within(env.HUB_EVENT_SINK.accept(mapEvent(row)), 2000);
+        const result = await within(env.HUB_EVENT_SINK.accept(mapEvent(row,generation)), 2000);
         if (result?.accepted !== true) throw new Error("Hub refused event");
         await env.DB.prepare(
           "UPDATE hub_uptime_outbox SET delivered_at=?1, last_error_class=NULL WHERE sequence=?2 AND delivered_at IS NULL",
@@ -196,9 +212,9 @@ export async function deliverHubEvents(
           // Poison isolation: keep the row, keep it in the replay feed,
           // stop retrying. Diagnostics name it; nothing is discarded.
           await env.DB.prepare(
-            "UPDATE hub_uptime_outbox SET attempts=?1, last_error_class=?2, quarantined_at=?3 WHERE sequence=?4",
+            "UPDATE hub_uptime_outbox SET attempts=?1, last_error_class=?2, quarantined_at=?3 WHERE sequence=?4 AND delivered_at IS NULL AND attempts=?5",
           )
-            .bind(attempts, cls, now.toISOString(), row.sequence)
+            .bind(attempts, cls, now.toISOString(), row.sequence, row.attempts)
             .run();
           logEvent("hub.delivery_quarantined", {
             sequence: row.sequence,
@@ -207,13 +223,14 @@ export async function deliverHubEvents(
         } else {
           const delay = backoffDelayMs(attempts);
           await env.DB.prepare(
-            "UPDATE hub_uptime_outbox SET attempts=?1, last_error_class=?2, next_attempt_at=?3 WHERE sequence=?4",
+            "UPDATE hub_uptime_outbox SET attempts=?1, last_error_class=?2, next_attempt_at=?3 WHERE sequence=?4 AND delivered_at IS NULL AND attempts=?5",
           )
             .bind(
               attempts,
               cls,
               new Date(now.getTime() + delay).toISOString(),
               row.sequence,
+              row.attempts,
             )
             .run();
           logEvent("hub.delivery_retry_scheduled", {

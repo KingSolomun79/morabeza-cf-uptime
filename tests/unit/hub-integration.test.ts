@@ -164,7 +164,7 @@ describe("Hub Uptime integration proposal", () => {
       const rows = await outboxRows(db);
       expect(rows.map((r) => r.kind)).toEqual(expectedKinds);
       const feed = await readHubEvents(
-        { ...db.env, HUB_INTEGRATION_ENABLED: "true" },
+        { ...db.env, HUB_INTEGRATION_ENABLED: "true", UPTIME_SOURCE_GENERATION: "fixture-generation-01" },
         0,
       );
       expect(feed.items.map((x) => x.kind)).toEqual(expectedKinds);
@@ -216,7 +216,7 @@ describe("Hub Uptime integration proposal", () => {
         .bind(now, "2026-12-08T12:03:00.000Z")
         .run();
       const accept = vi.fn().mockRejectedValueOnce(new Error("lost ack")).mockResolvedValue({ accepted: true });
-      const env = { ...db.env, HUB_INTEGRATION_ENABLED: "true", HUB_EVENT_SINK: { accept } };
+      const env = { ...db.env, HUB_INTEGRATION_ENABLED: "true", UPTIME_SOURCE_GENERATION: "fixture-generation-01", HUB_EVENT_SINK: { accept } };
       const feed = await readHubEvents(env, 0);
       expect(feed.items.map((x) => x.kind)).toEqual(["down", "recovered"]);
       // Pass 1 at 12:10: the lost ack fails sequence 1 (retry scheduled with
@@ -260,7 +260,7 @@ describe("Hub Uptime integration proposal", () => {
         if (event.sequence === 1) return { accepted: false };
         return { accepted: true };
       });
-      const env = { ...db.env, HUB_INTEGRATION_ENABLED: "true", HUB_EVENT_SINK: { accept } };
+      const env = { ...db.env, HUB_INTEGRATION_ENABLED: "true", UPTIME_SOURCE_GENERATION: "fixture-generation-01", HUB_EVENT_SINK: { accept } };
       // First pass: sequence 1 fails (scheduled for retry), 2 and 3 deliver.
       await deliverHubEvents(env, 10, undefined, new Date("2026-12-08T12:10:00.000Z"));
       const rows1 = await outboxRows(db);
@@ -313,7 +313,7 @@ describe("Hub Uptime integration proposal", () => {
         .bind(now, "2026-12-08T11:50:01.000Z", "2026-12-08T11:50:00.000Z")
         .run();
       const summary = await readHubSummary(
-        { ...db.env, HUB_INTEGRATION_ENABLED: "true" },
+        { ...db.env, HUB_INTEGRATION_ENABLED: "true", UPTIME_SOURCE_GENERATION: "fixture-generation-01" },
         new Date("2026-12-08T12:00:00.000Z"),
       );
       expect(summary.version).toBe(1);
@@ -380,7 +380,7 @@ describe("Hub Uptime integration proposal", () => {
         order.push(event.sequence);
         return { accepted: true };
       });
-      const env = { ...db.env, HUB_INTEGRATION_ENABLED: "true", HUB_EVENT_SINK: { accept } };
+      const env = { ...db.env, HUB_INTEGRATION_ENABLED: "true", UPTIME_SOURCE_GENERATION: "fixture-generation-01", HUB_EVENT_SINK: { accept } };
       await deliverHubEvents(env, 5, "m", new Date("2026-12-08T12:06:00.000Z"));
       // The fresh event (highest sequence) is delivered FIRST, then the
       // oldest-first backlog.
