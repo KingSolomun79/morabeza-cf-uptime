@@ -73,6 +73,24 @@
     // `wrangler deploy --var` so every deployment is identifiable.
     "APP_VERSION": "0.1.0"
   },
+    // CF Monitor V1 hub integration (Packages B/D) - PREPARED, NOT ACTIVE.
+  // Uncomment per environment ONLY with explicit owner approval (same
+  // account, same environment; staging first; production and staging must
+  // never connect). The code is flag-gated: delivery and the private RPC
+  // entrypoint refuse without HUB_INTEGRATION_ENABLED=true; an absent
+  // HUB_EVENT_SINK binding disables the push silently and safely. Rollback:
+  // unset the flag first, then unbind. Vars are set alongside the binding
+  // (dashboard-managed environment variables, NOT secrets):
+  //   HUB_INTEGRATION_ENABLED = "true"
+  // See the Hub repository's release manifest section 8 for the full
+  // rollout order and smoke checks.
+  // "services": [
+  //   {
+  //     "binding": "HUB_EVENT_SINK",
+  //     "service": "monitor-hub",
+  //     "entrypoint": "UptimeEventSink",
+  //   },
+  // ],
   "queues": {
     "producers": [
       {
