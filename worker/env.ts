@@ -5,6 +5,9 @@
  * later slices — issues #8, #17, #28 — per PRD-SPEC.md §6 and §31.
  */
 export interface Env {
+  HUB_INTEGRATION_ENABLED?: string;
+  HUB_EVENT_SINK?: { accept(event: import('./services/hub-integration').HubUptimeEvent): Promise<{ accepted: boolean }> };
+
   /** D1 database `morabeza-cf-uptime-db` (issue #3). Local dev uses wrangler's local SQLite. */
   DB: D1Database;
 

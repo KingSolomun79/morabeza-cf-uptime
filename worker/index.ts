@@ -1,3 +1,5 @@
+import { WorkerEntrypoint } from "cloudflare:workers";
+import { readHubSummary, readHubEvents, deliverHubEvents } from "./services/hub-integration";
 import type { Env } from "./env";
 import app from "./app";
 import { QUEUE_NAMES } from "./queue/schemas";
@@ -31,6 +33,12 @@ export default {
       env,
       queue: queueBindingToQueueLike(env.CHECK_QUEUE),
       now: new Date(controller.scheduledTime),
-    }).then(() => undefined);
+    }).then(async () => { await deliverHubEvents(env, 10); });
   },
 } satisfies ExportedHandler<Env>;
+
+/** Private, named service-binding entrypoint; no public HTTP route. */
+export class HubUptimeService extends WorkerEntrypoint<Env> {
+  async summary() { return readHubSummary(this.env); }
+  async events(after: number) { return readHubEvents(this.env, after); }
+}

@@ -24,6 +24,7 @@ import {
   type TransitionListener,
 } from "../../services/state-evaluation";
 import { handleIncidentLifecycle } from "../../services/incidents";
+import { deliverHubEvents } from "../../services/hub-integration";
 import { handleNotificationIntents } from "../../services/notifications";
 import { findActiveMaintenanceWindow } from "../../repositories/maintenance";
 import { getDb } from "../../lib/db";
@@ -55,6 +56,9 @@ type MonitorRow = typeof monitorsTable.$inferSelect;
 function defaultTransitionPipeline(db: AppDatabase, env: Env): TransitionListener {
   return async (event) => {
     logTransitionEvent(event);
+    // State-transition outbox is already committed by the database trigger.
+    // Integration failure is isolated from the existing email pipeline.
+    await deliverHubEvents(env, 5);
     await handleIncidentLifecycle(db, event);
     await handleNotificationIntents(env, event);
   };
