@@ -32,6 +32,29 @@ const mapEvent = (row: OutboxRow): HubUptimeEvent => ({
   monitorName: row.monitor_name, reasonCode: row.reason_code,
 });
 
+export type MonitorCategory = "website" | "worker" | "api" | "unclassified";
+export function monitorCategory(tagsJson: string | null): MonitorCategory {
+  try {
+    const tags: unknown = JSON.parse(tagsJson ?? "[]");
+    if (!Array.isArray(tags)) return "unclassified";
+    const categories = new Set(tags.filter((tag) => tag === "type:website" || tag === "type:worker" || tag === "type:api"));
+    if (categories.size !== 1) return "unclassified";
+    const tag = [...categories][0];
+    return tag === "type:website" ? "website" : tag === "type:worker" ? "worker" : "api";
+  } catch { return "unclassified"; }
+}
+
+/** Cooperative timeout; a late RPC completion may still happen. Receiver
+ * idempotency makes retry of that same event safe. */
+async function within<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([work, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Hub RPC timeout")), ms);
+    })]);
+  } finally { if (timer !== undefined) clearTimeout(timer); }
+}
+
 export async function readHubSummary(env: Env, now = new Date()) {
   if (env.HUB_INTEGRATION_ENABLED !== "true") throw new Error("Hub integration disabled");
   const asOf = now.toISOString();
@@ -46,9 +69,14 @@ export async function readHubSummary(env: Env, now = new Date()) {
     eligible += value?.eligible ?? 0;
     healthy += value?.healthy ?? 0;
   }
+  const tagRows = await env.DB.prepare("SELECT id,tags_json FROM monitors WHERE archived_at IS NULL ORDER BY id LIMIT 10001").all<{id:string;tags_json:string|null}>();
+  const categories = { website: 0, worker: 0, api: 0, unclassified: 0 };
+  const categoriesLimited = tagRows.results.length > 10000;
+  if (!categoriesLimited) for (const row of tagRows.results) categories[monitorCategory(row.tags_json)]++;
   const down = dashboard.monitors.filter(monitor => monitor.status === "down");
   return {
     version: 1 as const, asOf, counts: dashboard.counts,
+    categories: categoriesLimited ? null : categories,
     uptime24h: { eligibleChecks: eligible, healthyChecks: healthy,
       percentage: eligible ? Math.round(healthy / eligible * 10_000) / 100 : null },
     heartbeat: state?.lastSchedulerAt && state?.lastQueueConsumerAt ? dashboard.heartbeat.status : "unknown" as const,
@@ -80,7 +108,7 @@ export async function deliverHubEvents(env: Env, limit: number): Promise<void> {
       "SELECT "+projection+" FROM hub_uptime_outbox WHERE delivered_at IS NULL ORDER BY sequence LIMIT ?",
     ).bind(Math.max(1,Math.min(10,limit))).all<OutboxRow>();
     for (const row of rows.results) {
-      const result = await env.HUB_EVENT_SINK.accept(mapEvent(row));
+      const result = await within(env.HUB_EVENT_SINK.accept(mapEvent(row)), 2000);
       if (result?.accepted !== true) throw new Error("Hub refused event");
       await env.DB.prepare("UPDATE hub_uptime_outbox SET delivered_at=? WHERE sequence=? AND delivered_at IS NULL")
         .bind(new Date().toISOString(),row.sequence).run();

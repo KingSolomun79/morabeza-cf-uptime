@@ -57,10 +57,14 @@ function defaultTransitionPipeline(db: AppDatabase, env: Env): TransitionListene
   return async (event) => {
     logTransitionEvent(event);
     // State-transition outbox is already committed by the database trigger.
-    // Integration failure is isolated from the existing email pipeline.
-    await deliverHubEvents(env, 5);
-    await handleIncidentLifecycle(db, event);
-    await handleNotificationIntents(env, event);
+    // Preserve the original email/incident ordering and never let RPC
+    // failure suppress it. Retry is also independent on the minute tick.
+    try {
+      await handleIncidentLifecycle(db, event);
+      await handleNotificationIntents(env, event);
+    } finally {
+      await deliverHubEvents(env, 5);
+    }
   };
 }
 

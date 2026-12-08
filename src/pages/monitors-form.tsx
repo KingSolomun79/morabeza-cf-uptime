@@ -379,6 +379,7 @@ export function MonitorForm({ clients, mode, monitor, submitLabel, onSubmit, onC
       <div className="grid gap-4 sm:grid-cols-2">
         <div>
           <label htmlFor="monitor-tags" className={labelClass}>Tags (comma-separated, optional)</label>
+          <p className="text-xs text-muted-foreground">For Hub grouping, use one of type:website, type:worker, or type:api. Without one unique category the monitor remains unclassified.</p>
           <Input
             id="monitor-tags"
             className={inputClass}

@@ -33,7 +33,7 @@ export default {
       env,
       queue: queueBindingToQueueLike(env.CHECK_QUEUE),
       now: new Date(controller.scheduledTime),
-    }).then(async () => { await deliverHubEvents(env, 10); });
+    }).finally(async () => { await deliverHubEvents(env, 10); }).then(() => undefined);
   },
 } satisfies ExportedHandler<Env>;
 
