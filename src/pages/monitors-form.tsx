@@ -35,6 +35,31 @@ function FieldError({ id, message }: { id: string; message?: string }) {
 
 const inputClass = "w-full";
 
+/** Hub category (Package G): a plain UI affordance over the EXISTING tag
+ * model — no database field. Exactly one type:* tag classifies the monitor;
+ * absent or conflicting categories stay unclassified. Custom tags and
+ * import/export are untouched: the dropdown only manages the single type:*
+ * tag inside the comma-separated value. */
+const CATEGORY_TAGS = ["type:website", "type:worker", "type:api"] as const;
+function categoryOfTags(tags: string): string {
+  const found = tags
+    .split(",")
+    .map((tag) => tag.trim())
+    .filter((tag) => (CATEGORY_TAGS as readonly string[]).includes(tag));
+  return found.length === 1 ? found[0] : "";
+}
+function withCategory(tags: string, category: string): string {
+  const kept = tags
+    .split(",")
+    .map((tag) => tag.trim())
+    .filter(
+      (tag) =>
+        tag.length > 0 && !(CATEGORY_TAGS as readonly string[]).includes(tag),
+    );
+  if (category !== "") kept.push(category);
+  return kept.join(", ");
+}
+
 /** Server-side §38 validation details map back onto the same field keys. */
 function serverFieldErrors(error: unknown): Record<string, string> {
   const map: Record<string, string> = {};
@@ -379,7 +404,6 @@ export function MonitorForm({ clients, mode, monitor, submitLabel, onSubmit, onC
       <div className="grid gap-4 sm:grid-cols-2">
         <div>
           <label htmlFor="monitor-tags" className={labelClass}>Tags (comma-separated, optional)</label>
-          <p className="text-xs text-muted-foreground">For Hub grouping, use one of type:website, type:worker, or type:api. Without one unique category the monitor remains unclassified.</p>
           <Input
             id="monitor-tags"
             className={inputClass}
@@ -389,6 +413,21 @@ export function MonitorForm({ clients, mode, monitor, submitLabel, onSubmit, onC
             onChange={(event) => set("tags", event.target.value)}
           />
           <FieldError id="monitor-tags-error" message={errors.tags} />
+        </div>
+        <div>
+          <label htmlFor="monitor-category" className={labelClass}>Hub category</label>
+          <select
+            id="monitor-category"
+            className={`h-9 ${inputClass} rounded-md border border-input bg-transparent px-2 text-sm`}
+            value={categoryOfTags(values.tags)}
+            onChange={(event) => set("tags", withCategory(values.tags, event.target.value))}
+          >
+            <option value="">Unclassified</option>
+            <option value="type:website">Website (type:website)</option>
+            <option value="type:worker">Worker (type:worker)</option>
+            <option value="type:api">API (type:api)</option>
+          </select>
+          <p className="text-xs text-muted-foreground">Optional grouping tag read by the Hub overview. Custom tags stay editable above; without one unique category the monitor remains unclassified.</p>
         </div>
         <div className="flex items-end pb-2">
           <span className="flex items-center gap-2 text-sm">

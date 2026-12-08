@@ -59,11 +59,14 @@ function defaultTransitionPipeline(db: AppDatabase, env: Env): TransitionListene
     // State-transition outbox is already committed by the database trigger.
     // Preserve the original email/incident ordering and never let RPC
     // failure suppress it. Retry is also independent on the minute tick.
+    // The just-transitioned monitor's freshest event is delivered FIRST so
+    // a historical backlog cannot delay new downtime; the scheduler keeps
+    // the bounded oldest-first backlog for everything else.
     try {
       await handleIncidentLifecycle(db, event);
       await handleNotificationIntents(env, event);
     } finally {
-      await deliverHubEvents(env, 5);
+      await deliverHubEvents(env, 5, event.monitorId);
     }
   };
 }

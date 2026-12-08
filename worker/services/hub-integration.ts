@@ -1,7 +1,12 @@
 import type { Env } from "../env";
 import { getDashboard } from "./dashboard";
 import { getSystemState } from "../repositories/system";
-import { uptimeCountsByMonitor } from "./uptime";
+import {
+  fleetUptimeWindows,
+  uptimeCountsByMonitor,
+  type FleetUptimeWindow,
+} from "./uptime";
+import { DEFAULT_RAW_CHECK_RETENTION_DAYS, parseRetentionDays } from "./retention";
 import { getDb } from "../lib/db";
 import { logEvent } from "../lib/logging";
 
@@ -23,13 +28,20 @@ interface OutboxRow {
   occurred_at: string;
   monitor_name: string;
   reason_code: string | null;
+  attempts: number;
 }
 const PAGE = 50;
-const projection = "sequence,monitor_id,state_version,kind,occurred_at,monitor_name,reason_code";
+const projection =
+  "sequence,monitor_id,state_version,kind,occurred_at,monitor_name,reason_code,attempts";
 const mapEvent = (row: OutboxRow): HubUptimeEvent => ({
-  version: 1, sequence: row.sequence, monitorId: row.monitor_id,
-  stateVersion: row.state_version, kind: row.kind, occurredAt: row.occurred_at,
-  monitorName: row.monitor_name, reasonCode: row.reason_code,
+  version: 1,
+  sequence: row.sequence,
+  monitorId: row.monitor_id,
+  stateVersion: row.state_version,
+  kind: row.kind,
+  occurredAt: row.occurred_at,
+  monitorName: row.monitor_name,
+  reasonCode: row.reason_code,
 });
 
 export type MonitorCategory = "website" | "worker" | "api" | "unclassified";
@@ -60,6 +72,19 @@ export async function readHubSummary(env: Env, now = new Date()) {
   const asOf = now.toISOString();
   const dashboard = await getDashboard(env, { now: asOf });
   const state = await getSystemState(env);
+  const fleet = await fleetUptimeWindows(getDb(env), ["7d", "30d"], {
+    windowEnd: asOf,
+    rawCheckDays: parseRetentionDays(
+      env.RAW_CHECK_RETENTION_DAYS,
+      "RAW_CHECK_RETENTION_DAYS",
+      DEFAULT_RAW_CHECK_RETENTION_DAYS,
+    ),
+  });
+  const fleetWindow = (window: FleetUptimeWindow) => ({
+    eligibleChecks: window.eligibleChecks,
+    healthyChecks: window.healthyChecks,
+    percentage: window.percentage,
+  });
   // Do not use the rounded per-monitor percentages to calculate fleet uptime.
   const counts = await uptimeCountsByMonitor(getDb(env),
     new Date(now.getTime()-86_400_000).toISOString(), asOf);
@@ -79,8 +104,11 @@ export async function readHubSummary(env: Env, now = new Date()) {
     categories: categoriesLimited ? null : categories,
     uptime24h: { eligibleChecks: eligible, healthyChecks: healthy,
       percentage: eligible ? Math.round(healthy / eligible * 10_000) / 100 : null },
+    uptime7d: fleetWindow(fleet["7d"]),
+    uptime30d: fleetWindow(fleet["30d"]),
     heartbeat: state?.lastSchedulerAt && state?.lastQueueConsumerAt ? dashboard.heartbeat.status : "unknown" as const,
-    down: down.slice(0, PAGE).map(m => ({ id: m.id, name: m.name, lastCheckedAt: m.lastCheckedAt, incidentId: m.openIncidentId })),
+    down: down.slice(0, PAGE).map(m => ({ id: m.id, name: m.name, lastCheckedAt: m.lastCheckedAt,
+      incidentId: m.openIncidentId, incidentStartedAt: m.openIncidentStartedAt ?? null })),
     downTruncated: down.length > PAGE,
     recentRecoveries: dashboard.recentRecoveries.map(m => ({ monitorId: m.monitorId, monitorName: m.monitorName, resolvedAt: m.resolvedAt, outageDurationMs: m.outageDurationMs })),
   };
@@ -97,21 +125,104 @@ export async function readHubEvents(env: Env, after: number) {
   return { version: 1 as const, items, next: items.at(-1)?.sequence ?? after, more: rows.results.length>PAGE };
 }
 
-/** Immediate best-effort push plus minute-scheduler retry. The durable outbox
- * survives a lost response, and Hub acceptance must be idempotent. No email,
- * no arbitrary fetch. A failed integration cannot break the original monitor.
- * Duplicate concurrent sends are allowed; dedupe is receiver-side. */
-export async function deliverHubEvents(env: Env, limit: number): Promise<void> {
+/** Delivery hardening (no head-of-line blocking):
+ *  - one event's failure never aborts the rest of the batch;
+ *  - attempts/backoff gate re-delivery instead of retrying every tick;
+ *  - past the retry cap a poison event is QUARANTINED — still undelivered
+ *    and visible in the events(after) feed, never silently discarded,
+ *    never deleted;
+ *  - priorityMonitorId lets the transition pipeline deliver the FRESHEST
+ *    event of the monitor that just changed before the historical backlog
+ *    (the minute scheduler keeps oldest-first for the bounded backlog). */
+const MAX_ATTEMPTS = 10;
+const BACKOFF_BASE_MS = 60_000;
+const BACKOFF_CAP_MS = 3_600_000;
+function backoffDelayMs(attempts: number): number {
+  const shifted = Math.min(Math.max(attempts - 1, 0), 16);
+  return Math.min(BACKOFF_BASE_MS * 2 ** shifted, BACKOFF_CAP_MS);
+}
+function errorClass(error: unknown): "timeout" | "refused" | "unknown" {
+  if (error instanceof Error && error.message === "Hub refused event")
+    return "refused";
+  if (error instanceof Error && error.message === "Hub RPC timeout")
+    return "timeout";
+  return "unknown";
+}
+export async function deliverHubEvents(
+  env: Env,
+  limit: number,
+  priorityMonitorId?: string,
+  now: Date = new Date(),
+): Promise<void> {
   if (env.HUB_INTEGRATION_ENABLED !== "true" || !env.HUB_EVENT_SINK) return;
+  const nowIso = now.toISOString();
+  const dueFilter =
+    "delivered_at IS NULL AND quarantined_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at<=?1)";
+  const selectArgs = [nowIso];
   try {
-    const rows = await env.DB.prepare(
-      "SELECT "+projection+" FROM hub_uptime_outbox WHERE delivered_at IS NULL ORDER BY sequence LIMIT ?",
-    ).bind(Math.max(1,Math.min(10,limit))).all<OutboxRow>();
-    for (const row of rows.results) {
-      const result = await within(env.HUB_EVENT_SINK.accept(mapEvent(row)), 2000);
-      if (result?.accepted !== true) throw new Error("Hub refused event");
-      await env.DB.prepare("UPDATE hub_uptime_outbox SET delivered_at=? WHERE sequence=? AND delivered_at IS NULL")
-        .bind(new Date().toISOString(),row.sequence).run();
+    // Priority first: the freshest undelivered event of the monitor that
+    // just transitioned, so a historical backlog cannot delay new downtime.
+    const rows: OutboxRow[] = [];
+    if (priorityMonitorId) {
+      const priority = await env.DB.prepare(
+        `SELECT ${projection} FROM hub_uptime_outbox WHERE monitor_id=?1 AND ${dueFilter.replace("?1", "?2")} ORDER BY sequence DESC LIMIT 1`,
+      )
+        .bind(priorityMonitorId, nowIso)
+        .all<OutboxRow>();
+      rows.push(...priority.results);
+    }
+    const backlog = await env.DB.prepare(
+      `SELECT ${projection} FROM hub_uptime_outbox WHERE ${dueFilter} ORDER BY sequence LIMIT ?2`,
+    )
+      .bind(...selectArgs, Math.max(1, Math.min(10, limit)))
+      .all<OutboxRow>();
+    for (const row of backlog.results) {
+      if (!rows.some((existing) => existing.sequence === row.sequence))
+        rows.push(row);
+    }
+    for (const row of rows) {
+      try {
+        const result = await within(env.HUB_EVENT_SINK.accept(mapEvent(row)), 2000);
+        if (result?.accepted !== true) throw new Error("Hub refused event");
+        await env.DB.prepare(
+          "UPDATE hub_uptime_outbox SET delivered_at=?1, last_error_class=NULL WHERE sequence=?2 AND delivered_at IS NULL",
+        )
+          .bind(now.toISOString(), row.sequence)
+          .run();
+      } catch (error) {
+        const attempts = row.attempts + 1;
+        const cls = errorClass(error);
+        if (attempts >= MAX_ATTEMPTS) {
+          // Poison isolation: keep the row, keep it in the replay feed,
+          // stop retrying. Diagnostics name it; nothing is discarded.
+          await env.DB.prepare(
+            "UPDATE hub_uptime_outbox SET attempts=?1, last_error_class=?2, quarantined_at=?3 WHERE sequence=?4",
+          )
+            .bind(attempts, cls, now.toISOString(), row.sequence)
+            .run();
+          logEvent("hub.delivery_quarantined", {
+            sequence: row.sequence,
+            error_class: cls,
+          });
+        } else {
+          const delay = backoffDelayMs(attempts);
+          await env.DB.prepare(
+            "UPDATE hub_uptime_outbox SET attempts=?1, last_error_class=?2, next_attempt_at=?3 WHERE sequence=?4",
+          )
+            .bind(
+              attempts,
+              cls,
+              new Date(now.getTime() + delay).toISOString(),
+              row.sequence,
+            )
+            .run();
+          logEvent("hub.delivery_retry_scheduled", {
+            sequence: row.sequence,
+            attempts,
+            error_class: cls,
+          });
+        }
+      }
     }
   } catch {
     logEvent("hub.delivery_deferred", { outcome: "retry_pending" });
