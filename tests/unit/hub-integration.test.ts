@@ -312,6 +312,7 @@ describe("Hub Uptime integration proposal", () => {
         )
         .bind(now, "2026-12-08T11:50:01.000Z", "2026-12-08T11:50:00.000Z")
         .run();
+      await applyProposal(db); // legacy incident baseline, now install private integration schema
       const summary = await readHubSummary(
         { ...db.env, HUB_INTEGRATION_ENABLED: "true", UPTIME_SOURCE_GENERATION: "fixture-generation-01" },
         new Date("2026-12-08T12:00:00.000Z"),
@@ -405,5 +406,15 @@ it("atomically projects incident and pointer even without the post-CAS listener"
     await cas(db).toUp(2,"2026-12-08T12:02:00.000Z").run();
     expect(await db.d1.prepare("SELECT status,outage_duration_ms FROM incidents WHERE id=?").bind(open?.id).first()).toMatchObject({status:"resolved",outage_duration_ms:60000});
     expect(await db.d1.prepare("SELECT open_incident_id FROM monitor_state WHERE monitor_id='m'").first()).toMatchObject({open_incident_id:null});
+  } finally { await disposeTestDb(db.mf); }
+});
+
+it("refuses to relabel history with another generation", { timeout: 30_000 }, async () => {
+  const db = await createTestDb();
+  try {
+    await applyProposal(db);
+    const env = { ...db.env, HUB_INTEGRATION_ENABLED: "true", UPTIME_SOURCE_GENERATION: "fixture-generation-01" };
+    expect((await readHubEvents(env,0)).sourceGeneration).toBe("fixture-generation-01");
+    await expect(readHubEvents({...env,UPTIME_SOURCE_GENERATION:"fixture-generation-02"},0)).rejects.toThrow("generation changed");
   } finally { await disposeTestDb(db.mf); }
 });
