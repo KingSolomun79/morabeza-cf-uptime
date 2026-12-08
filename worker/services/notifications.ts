@@ -44,12 +44,12 @@ export const DEFAULT_FROM_EMAIL = "Morabeza Uptime <uptime@morabeza.digital>";
  * Seam subscriber: create pending events + enqueue sends for a transition.
  * Runs after handleIncidentLifecycle so the incident anchor already exists.
  */
-export async function handleNotificationIntents(env: Env, event: StateTransitionEvent): Promise<void> {
+export async function handleNotificationIntents(env: Env, event: StateTransitionEvent, requireExactAnchor = false): Promise<void> {
   const type: NotificationType | null =
     event.transition.type === "down" ? "down" : event.transition.type === "recovered" ? "recovered" : null;
   if (type === null) return; // `up` (unknown→up): never notifies (PRD §9.3)
 
-  const incident = await findIncidentForIntent(env, event, type);
+  const incident = await findIncidentForIntent(env, event, type, requireExactAnchor);
   if (!incident) {
     logEvent("notification.intents_skipped", {
       incidentId: null,
@@ -144,6 +144,7 @@ async function findIncidentForIntent(
   env: Env,
   event: StateTransitionEvent,
   type: "down" | "recovered",
+  requireExactAnchor: boolean,
 ) {
   const db = getDb(env);
   if (type === "down") {
@@ -152,6 +153,7 @@ async function findIncidentForIntent(
       .from(incidents)
       .where(and(eq(incidents.monitorId, event.monitorId), eq(incidents.triggerCheckId, event.checkId)));
     if (byTrigger) return byTrigger;
+    if (requireExactAnchor) return null; // a late event must not attach to a different outage
     const [state] = await db
       .select({ openIncidentId: monitorState.openIncidentId })
       .from(monitorState)

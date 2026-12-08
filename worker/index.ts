@@ -1,4 +1,5 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { reconcileIncidentPointers } from "./services/incident-integrity";
 import { readHubSummary, readHubEvents, deliverHubEvents } from "./services/hub-integration";
 import type { Env } from "./env";
 import app from "./app";
@@ -33,7 +34,7 @@ export default {
       env,
       queue: queueBindingToQueueLike(env.CHECK_QUEUE),
       now: new Date(controller.scheduledTime),
-    }).finally(async () => { await deliverHubEvents(env, 10); }).then(() => undefined);
+    }).finally(async () => { await reconcileIncidentPointers(env); await deliverHubEvents(env, 10); }).then(() => undefined);
   },
 } satisfies ExportedHandler<Env>;
 

@@ -34,9 +34,13 @@ interface OutboxRow {
 const PAGE = 50;
 const projection =
   "sequence,monitor_id,state_version,kind,occurred_at,monitor_name,reason_code,attempts";
-export function sourceGeneration(env: Env): string {
+export async function sourceGeneration(env: Env): Promise<string> {
   const value = env.UPTIME_SOURCE_GENERATION;
   if (!value || !/^[a-zA-Z0-9_-]{16,80}$/.test(value)) throw new Error("Uptime source generation missing or invalid");
+  // No old outbox rows are silently relabelled when config changes.
+  await env.DB.prepare("INSERT INTO hub_uptime_source_pin(id,generation) VALUES(1,?1) ON CONFLICT(id) DO NOTHING").bind(value).run();
+  const pin = await env.DB.prepare("SELECT generation FROM hub_uptime_source_pin WHERE id=1").first<{generation:string}>();
+  if(pin?.generation!==value) throw new Error("Uptime source generation changed; owner rebaseline required");
   return value;
 }
 const mapEvent = (row: OutboxRow, generation: string): HubUptimeEvent => ({
@@ -76,7 +80,7 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T> {
 
 export async function readHubSummary(env: Env, now = new Date()) {
   if (env.HUB_INTEGRATION_ENABLED !== "true") throw new Error("Hub integration disabled");
-  const generation = sourceGeneration(env);
+  const generation = await sourceGeneration(env);
   const asOf = now.toISOString();
   const dashboard = await getDashboard(env, { now: asOf });
   const state = await getSystemState(env);
@@ -126,7 +130,7 @@ export async function readHubSummary(env: Env, now = new Date()) {
 export async function readHubEvents(env: Env, after: number) {
   if (env.HUB_INTEGRATION_ENABLED !== "true") throw new Error("Hub integration disabled");
   if (!Number.isSafeInteger(after) || after < 0) throw new Error("Invalid event cursor");
-  const generation = sourceGeneration(env);
+  const generation = await sourceGeneration(env);
   // One D1 batch snapshot: page, high-water and exact cursor anchor.
   const [rows, heads, anchors] = await env.DB.batch<OutboxRow>([
     env.DB.prepare("SELECT "+projection+" FROM hub_uptime_outbox WHERE sequence>? ORDER BY sequence LIMIT ?").bind(after,PAGE+1),
@@ -175,7 +179,7 @@ export async function deliverHubEvents(
     "delivered_at IS NULL AND quarantined_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at<=?1)";
   const selectArgs = [nowIso];
   try {
-    const generation = sourceGeneration(env);
+    const generation = await sourceGeneration(env);
     // Priority first: the freshest undelivered event of the monitor that
     // just transitioned, so a historical backlog cannot delay new downtime.
     const rows: OutboxRow[] = [];

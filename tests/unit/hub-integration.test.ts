@@ -391,3 +391,19 @@ describe("Hub Uptime integration proposal", () => {
     }
   });
 });
+
+it("atomically projects incident and pointer even without the post-CAS listener", { timeout: 30_000 }, async () => {
+  const db = await createTestDb();
+  try {
+    await applyProposal(db);
+    await seedMonitor(db);
+    const at = "2026-12-08T12:01:00.000Z";
+    await cas(db).toDown(1, at).run();
+    const open = await db.d1.prepare("SELECT id,status,opened_at FROM incidents WHERE monitor_id='m'").first<{id:string;status:string;opened_at:string}>();
+    expect(open).toMatchObject({status:"open",opened_at:at});
+    expect(await db.d1.prepare("SELECT open_incident_id FROM monitor_state WHERE monitor_id='m'").first()).toMatchObject({open_incident_id:open?.id});
+    await cas(db).toUp(2,"2026-12-08T12:02:00.000Z").run();
+    expect(await db.d1.prepare("SELECT status,outage_duration_ms FROM incidents WHERE id=?").bind(open?.id).first()).toMatchObject({status:"resolved",outage_duration_ms:60000});
+    expect(await db.d1.prepare("SELECT open_incident_id FROM monitor_state WHERE monitor_id='m'").first()).toMatchObject({open_incident_id:null});
+  } finally { await disposeTestDb(db.mf); }
+});
