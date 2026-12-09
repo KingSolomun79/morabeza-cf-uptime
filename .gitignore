@@ -10,3 +10,6 @@ Thumbs.db
 
 # Owner operational imports (client roster stays out of git)
 import-monitors.local.json
+
+# Local paired-RPC verification bundles (hub scripts/verify-uptime-paired.mjs)
+.paired-out/

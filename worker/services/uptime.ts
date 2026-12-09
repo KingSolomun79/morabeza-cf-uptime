@@ -238,6 +238,86 @@ export async function computeUptime(
   };
 }
 
+export interface FleetUptimeWindow {
+  window: UptimeWindow;
+  eligibleChecks: number;
+  healthyChecks: number;
+  /** Check-weighted availability, healthy/eligible rounded to 2 decimals;
+   * null when the window holds zero eligible checks. NOT a time-weighted
+   * SLA — the Hub labels it accordingly. */
+  percentage: number | null;
+}
+
+/**
+ * Fleet-wide blended uptime windows in a BOUNDED number of aggregate
+ * queries (two per window: one raw scan, one rollup scan — no per-monitor
+ * loop), reusing the EXACT computeUptime semantics: the §26 eligibility
+ * predicate, rollup hours participating whole, and the same hour-aligned
+ * raw/rollup switchover. Powers the Hub summary's 24h/7d/30d overview.
+ */
+export async function fleetUptimeWindows(
+  db: AppDatabase,
+  windows: readonly UptimeWindow[],
+  opts: { windowEnd: string; rawCheckDays: number },
+): Promise<Record<UptimeWindow, FleetUptimeWindow>> {
+  const windowEndMs = Date.parse(opts.windowEnd);
+  if (Number.isNaN(windowEndMs)) {
+    throw new Error(`uptime: unparseable window end "${opts.windowEnd}"`);
+  }
+  const rawCutoffMs = windowEndMs - opts.rawCheckDays * DAY_MS;
+  const results = {} as Record<UptimeWindow, FleetUptimeWindow>;
+  for (const window of windows) {
+    const windowStartMs = windowEndMs - WINDOW_MS[window];
+    const blended = windowStartMs < rawCutoffMs;
+    const switchoverMs = Math.floor(rawCutoffMs / HOUR_MS) * HOUR_MS;
+    const windowStartHourMs = Math.floor(windowStartMs / HOUR_MS) * HOUR_MS;
+    const raw = await db
+      .select({
+        eligible: sql<number>`count(*)`,
+        healthy: sql<number>`coalesce(sum(${checkResults.isHealthy}), 0)`,
+      })
+      .from(checkResults)
+      .where(
+        and(
+          ...eligibleCheckConditions(null),
+          gte(
+            checkResults.completedAt,
+            blended ? new Date(switchoverMs).toISOString() : new Date(windowStartMs).toISOString(),
+          ),
+          lte(checkResults.completedAt, opts.windowEnd),
+        ),
+      );
+    const rollup = blended
+      ? await db
+          .select({
+            eligible: sql<number>`coalesce(sum(${hourlyRollups.eligibleChecks}), 0)`,
+            healthy: sql<number>`coalesce(sum(${hourlyRollups.upChecks}), 0)`,
+          })
+          .from(hourlyRollups)
+          .where(
+            and(
+              gte(hourlyRollups.hourStart, new Date(windowStartHourMs).toISOString()),
+              lt(hourlyRollups.hourStart, new Date(switchoverMs).toISOString()),
+            ),
+          )
+      : [];
+    const eligibleChecks =
+      toNumber(raw[0]?.eligible) + toNumber(rollup[0]?.eligible);
+    const healthyChecks =
+      toNumber(raw[0]?.healthy) + toNumber(rollup[0]?.healthy);
+    results[window] = {
+      window,
+      eligibleChecks,
+      healthyChecks,
+      percentage:
+        eligibleChecks === 0
+          ? null
+          : Math.round((healthyChecks / eligibleChecks) * 100 * 100) / 100,
+    };
+  }
+  return results;
+}
+
 /** Env-facing entry point used by the route (resolves vars + clock). */
 export async function getMonitorUptime(
   env: Env,

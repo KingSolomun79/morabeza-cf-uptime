@@ -24,6 +24,8 @@ import {
   type TransitionListener,
 } from "../../services/state-evaluation";
 import { handleIncidentLifecycle } from "../../services/incidents";
+import { atomicIncidentProjectionPresent } from "../../services/incident-integrity";
+import { deliverHubEvents } from "../../services/hub-integration";
 import { handleNotificationIntents } from "../../services/notifications";
 import { findActiveMaintenanceWindow } from "../../repositories/maintenance";
 import { getDb } from "../../lib/db";
@@ -55,8 +57,19 @@ type MonitorRow = typeof monitorsTable.$inferSelect;
 function defaultTransitionPipeline(db: AppDatabase, env: Env): TransitionListener {
   return async (event) => {
     logTransitionEvent(event);
-    await handleIncidentLifecycle(db, event);
-    await handleNotificationIntents(env, event);
+    // State-transition outbox is already committed by the database trigger.
+    // Preserve the original email/incident ordering and never let RPC
+    // failure suppress it. Retry is also independent on the minute tick.
+    // The just-transitioned monitor's freshest event is delivered FIRST so
+    // a historical backlog cannot delay new downtime; the scheduler keeps
+    // the bounded oldest-first backlog for everything else.
+    try {
+      const atomic = await atomicIncidentProjectionPresent(env);
+      if (!atomic) await handleIncidentLifecycle(db, event);
+      await handleNotificationIntents(env, event, atomic);
+    } finally {
+      await deliverHubEvents(env, 5, event.monitorId);
+    }
   };
 }
 

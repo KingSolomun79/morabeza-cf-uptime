@@ -16,6 +16,8 @@ export interface DashboardMonitorRow {
   lastResponseTimeMs: number | null;
   lastCheckedAt: string | null;
   openIncidentId: string | null;
+  /** When the open incident's outage began (first failure); null if none. */
+  openIncidentStartedAt?: string | null;
 }
 
 export interface DashboardTrendPoint {
