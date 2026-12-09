@@ -22,6 +22,13 @@
       "when": 1788651191922,
       "tag": "0002_notification_test_events",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796774308833,
+      "tag": "0003_hub_uptime_outbox",
+      "breakpoints": true
     }
   ]
 }

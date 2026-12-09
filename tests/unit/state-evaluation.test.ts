@@ -72,6 +72,21 @@ async function stateRow(monitorId: string): Promise<Record<string, unknown>> {
 }
 
 async function resetState(monitorId: string, patch: Record<string, unknown> = {}): Promise<void> {
+  // The hub-integration trigger (migration 0003) persists outbox rows and
+  // incidents across tests by design (append-only replay feed, immutable
+  // incident anchors). A shared-DB fixture must clear its own per-monitor
+  // scratch rows, or the next scenario's capture at the same
+  // (monitor_id, state_version) identity hits the UNIQUE constraint inside
+  // the CAS — exactly the restore/reuse refusal the contract demands.
+  await testDb.d1.prepare("DELETE FROM hub_uptime_outbox WHERE monitor_id = ?").bind(monitorId).run();
+  // Children first: notification_events.incident_id and
+  // monitor_state.open_incident_id reference incidents(id).
+  await testDb.d1
+    .prepare("DELETE FROM notification_events WHERE incident_id IN (SELECT id FROM incidents WHERE monitor_id = ?)")
+    .bind(monitorId)
+    .run();
+  await testDb.d1.prepare("UPDATE monitor_state SET open_incident_id = NULL WHERE monitor_id = ?").bind(monitorId).run();
+  await testDb.d1.prepare("DELETE FROM incidents WHERE monitor_id = ?").bind(monitorId).run();
   await testDb.d1
     .prepare(
       `UPDATE monitor_state SET status = 'unknown', consecutive_failures = 0, consecutive_successes = 0,

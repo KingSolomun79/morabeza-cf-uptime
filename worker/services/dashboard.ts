@@ -50,6 +50,9 @@ export interface DashboardMonitorRow {
   lastResponseTimeMs: number | null;
   lastCheckedAt: string | null;
   openIncidentId: string | null;
+  /** When the open incident's outage began (first failure) — active-downtime
+   * duration provenance for the Hub overview; null when no incident. */
+  openIncidentStartedAt: string | null;
 }
 
 export interface DashboardTrendPoint {
@@ -145,7 +148,11 @@ export async function getDashboard(env: Env, opts: { now?: string } = {}): Promi
   const [windows, openIncidentRows, recoveryRows, trendRows, uptimeByMonitor, health] = await Promise.all([
     activeWindows(db, now),
     db
-      .select({ id: incidents.id, monitorId: incidents.monitorId })
+      .select({
+        id: incidents.id,
+        monitorId: incidents.monitorId,
+        startedAt: incidents.firstFailureAt,
+      })
       .from(incidents)
       .where(eq(incidents.status, "open")),
     db
@@ -188,7 +195,7 @@ export async function getDashboard(env: Env, opts: { now?: string } = {}): Promi
   ]);
 
   // Membership joins in JS (bounded by the single windows fetch above).
-  const openByMonitor = new Map(openIncidentRows.map((row) => [row.monitorId, row.id]));
+  const openByMonitor = new Map(openIncidentRows.map((row) => [row.monitorId, row]));
 
   const counts = {
     totalActive: monitorRows.length,
@@ -237,7 +244,8 @@ export async function getDashboard(env: Env, opts: { now?: string } = {}): Promi
       },
       lastResponseTimeMs: row.lastResponseTimeMs,
       lastCheckedAt: row.lastCheckedAt,
-      openIncidentId: openByMonitor.get(row.id) ?? null,
+      openIncidentId: openByMonitor.get(row.id)?.id ?? null,
+      openIncidentStartedAt: openByMonitor.get(row.id)?.startedAt ?? null,
     };
   });
 

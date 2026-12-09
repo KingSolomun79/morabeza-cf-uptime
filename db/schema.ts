@@ -12,7 +12,7 @@
  *   with `wrangler d1 migrations apply` (local dev + production, PRD §31).
  */
 import { sql } from "drizzle-orm";
-import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { check, index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 /** §17.1 — group monitors by Morabeza/client. */
 export const clients = sqliteTable(
@@ -293,3 +293,68 @@ export const deadLetterEvents = sqliteTable("dead_letter_events", {
   resolvedAt: text("resolved_at"),
   resolutionNotes: text("resolution_notes"),
 });
+
+/**
+ * cf-monitor V1 hub integration — immutable source-generation pin (rev. 4
+ * reliability correction). Exactly one row (id=1), enrolled on first use
+ * with the explicitly paired non-secret UPTIME_SOURCE_GENERATION; a changed
+ * configuration can never rebind an enrolled history. Observed divergence
+ * (regressed history, changed cursor anchor, changed generation, conflicting
+ * identity) latches blocked_reason/blocked_at and fails every read, push,
+ * reconcile and cursor advance closed until an owner rebaseline.
+ *
+ * Runtime access is raw D1 SQL by design (worker/services/hub-integration.ts);
+ * the drizzle models exist so drizzle-kit journal/snapshots stay authoritative
+ * for the migration contract (docs/proposals/hub-uptime-outbox.sql).
+ */
+export const hubUptimeSourcePin = sqliteTable(
+  "hub_uptime_source_pin",
+  {
+    id: integer("id").primaryKey(),
+    generation: text("generation").notNull(),
+    blockedReason: text("blocked_reason"), // regressed | anchor_changed | generation_changed | conflicting_event
+    blockedAt: text("blocked_at"),
+  },
+  (t) => [
+    check("hub_uptime_source_pin_single_row", sql`${t.id} = 1`),
+    check("hub_uptime_source_pin_generation_shape", sql`length(${t.generation}) BETWEEN 16 AND 80`),
+    check("hub_uptime_source_pin_reason_domain", sql`${t.blockedReason} IN ('regressed','anchor_changed','generation_changed','conflicting_event')`),
+    check("hub_uptime_source_pin_blocked_pair", sql`(${t.blockedReason} IS NULL) = (${t.blockedAt} IS NULL)`),
+  ],
+);
+
+/**
+ * cf-monitor V1 hub integration — durable transition outbox (Packages B/D).
+ * One row per confirmed state transition, captured atomically inside the
+ * state-CAS transaction by the hub_uptime_capture_transition trigger.
+ * Delivery hardening: bounded attempts, exponential backoff, poison
+ * quarantine — quarantined rows stay undelivered AND visible forever in the
+ * events(after) reconciliation feed; nothing is silently discarded or
+ * deleted by retention. UNIQUE identity: a restored/reused
+ * (monitor_id, state_version) fails the capture INSERT loudly inside the CAS.
+ */
+export const hubUptimeOutbox = sqliteTable(
+  "hub_uptime_outbox",
+  {
+    sequence: integer("sequence").primaryKey({ autoIncrement: true }),
+    monitorId: text("monitor_id").notNull(),
+    stateVersion: integer("state_version").notNull(),
+    kind: text("kind").notNull(), // down | recovered | monitor_paused
+    occurredAt: text("occurred_at").notNull(),
+    monitorName: text("monitor_name").notNull(),
+    reasonCode: text("reason_code"),
+    deliveredAt: text("delivered_at"),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: text("next_attempt_at"),
+    lastErrorClass: text("last_error_class"), // timeout | refused | unknown
+    quarantinedAt: text("quarantined_at"),
+  },
+  (t) => [
+    uniqueIndex("hub_uptime_outbox_identity_uq").on(t.monitorId, t.stateVersion),
+    // Bounded retry scan: only undelivered, un-quarantined rows are due.
+    index("hub_uptime_pending_idx").on(t.sequence).where(sql`delivered_at IS NULL AND quarantined_at IS NULL`),
+    check("hub_uptime_outbox_state_version", sql`${t.stateVersion} >= 0`),
+    check("hub_uptime_outbox_kind_domain", sql`${t.kind} IN ('down','recovered','monitor_paused')`),
+    check("hub_uptime_outbox_error_class_domain", sql`${t.lastErrorClass} IN ('timeout','refused','unknown')`),
+  ],
+);

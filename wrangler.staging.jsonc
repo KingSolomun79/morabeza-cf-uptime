@@ -1,0 +1,114 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // CF Monitor V1 STAGING configuration (S-20261209-STAGING-01; owner
+  // authorization 2026-12-09 — Uptime PRD amendment, same task).
+  //
+  // Gate 1 (isolation): deployed BEFORE any staging migration 0003 /
+  // activation step. No cron triggers, no HUB_EVENT_SINK binding, no
+  // HUB_INTEGRATION_ENABLED flag, no UPTIME_SOURCE_GENERATION — the
+  // integration is silently inert and the scheduler never fires, so this
+  // deployment cannot write, push or email anything. Activation (Gate 2)
+  // adds crons + binding + flags in one deploy after the migration gates
+  // pass (see docs/HUB-INTEGRATION.md rollout order).
+  //
+  // Exposure: NO routes and NO workers.dev — "workers_dev": false plus the
+  // absent routes block leave the Worker reachable only through the
+  // same-account private service binding from monitor-hub-staging (added at
+  // activation). No Cloudflare Access hostname is provisioned: the session
+  // OAuth credential has no Access scope, and no public staging URL is
+  // required by the acceptance plan.
+  //
+  // Never point this file at production resources: production DB
+  // `morabeza-cf-uptime-db` (904168a3…), queues `morabeza-cf-uptime-checks*`
+  // and hostname uptime.morabeza.digital must stay in wrangler.jsonc only.
+  "name": "morabeza-cf-uptime-staging",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-09-05",
+  "workers_dev": false,
+  "preview_urls": false,
+  // Gate 2 (activation): the single minute cron drives the bounded staging
+  // check pipeline (synthetic targets only) and the scheduler tick's
+  // finally-block delivers outbox events to the Hub receiver.
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
+  // Same-account private service binding to the staging Hub receiver.
+  // Staging pair ONLY — production and staging must never connect.
+  "services": [
+    {
+      "binding": "HUB_EVENT_SINK",
+      "service": "monitor-hub-staging",
+      "entrypoint": "UptimeEventSink"
+    }
+  ],
+  // Staging D1 (created 2026-12-09, WEUR — same region as production).
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "morabeza-cf-uptime-staging-db",
+      "database_id": "ff301530-f4a3-4f50-a0c3-a7015596b0aa",
+      "migrations_dir": "db/migrations"
+    }
+  ],
+  // Email intent continuity only: the staging sender
+  // (uptime-staging@morabeza.digital) is deliberately NOT onboarded to the
+  // Email Service, so any send attempt fails loudly → retry → DLQ without
+  // ever delivering a real email. No customer recipients exist in staging.
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ],
+  // No APP_ACCESS_MODE: the runtime default is "locked" (reject everything,
+  // §8.4), so the staging API fails closed with no Access configuration.
+  "vars": {
+    "APP_ORIGIN": "https://uptime-staging.invalid",
+    "APP_TIMEZONE": "Atlantic/Cape_Verde",
+    "DEFAULT_FROM_EMAIL": "uptime-staging@morabeza.digital",
+    "RAW_CHECK_RETENTION_DAYS": "7",
+    "HOURLY_RETENTION_DAYS": "90",
+    "DAILY_RETENTION_DAYS": "730",
+    "APP_VERSION": "0.1.0+staging",
+    // Gate 2 (activation): identical NON-SECRET generation on BOTH staging
+    // Workers (monitor-hub-staging carries the same value). Pinned on first
+    // enabled use; changing it requires an explicit evidence-preserving
+    // rebaseline (docs/HUB-INTEGRATION.md restore fence).
+    "UPTIME_SOURCE_GENERATION": "staging-cfmon-v1-20261209",
+    "HUB_INTEGRATION_ENABLED": "true"
+  },
+  "queues": {
+    "producers": [
+      {
+        "binding": "CHECK_QUEUE",
+        "queue": "morabeza-cf-uptime-checks-staging"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "morabeza-cf-uptime-checks-staging",
+        "dead_letter_queue": "morabeza-cf-uptime-checks-dlq-staging",
+        "max_retries": 3
+      },
+      {
+        "queue": "morabeza-cf-uptime-checks-dlq-staging"
+      }
+    ]
+  },
+  "observability": {
+    "logs": {
+      "enabled": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.05
+    }
+  },
+  "assets": {
+    // Vite/@cloudflare/vite-plugin build output (same artifact the
+    // production pipeline deploys); the production config omits this key
+    // only because the plugin injects it at build time.
+    "directory": "./dist/client",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/healthz"]
+  }
+}
