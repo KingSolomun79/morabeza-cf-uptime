@@ -11,8 +11,18 @@ import proposal from "../../docs/proposals/hub-uptime-outbox.sql?raw";
 /** Apply the unnumbered proposal to a real miniflare D1: comment lines are
  * stripped BEFORE statement splitting (proposal comments may contain
  * semicolons), then the single-line trigger body (D1 exec splits on
- * newlines). */
+ * newlines).
+ *
+ * Since migration 0003_hub_uptime_outbox.sql the contract (pin + outbox +
+ * capture trigger) is installed by createTestDb with EVERY migration set;
+ * re-applying the proposal would collide with the committed migration.
+ * The helper therefore verifies the trigger is present and no-ops — the
+ * assertions below run against the exact committed migration contract. */
 async function applyProposal(db: TestD1): Promise<void> {
+  const row = await db.d1
+    .prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='hub_uptime_capture_transition'")
+    .first<{ sql: string }>();
+  if (typeof row?.sql === "string" && row.sql.includes("INSERT INTO incidents")) return;
   const stripped = proposal
     .split("\n")
     .filter((line) => !line.trim().startsWith("--"))
@@ -305,18 +315,15 @@ describe("Hub Uptime integration proposal", () => {
     try {
       await seedMonitor(db);
       const now = "2026-12-08T12:00:00.000Z";
-      // Confirmed downtime with an OPEN incident carrying the outage start.
+      // Confirmed downtime: the migration-installed capture trigger now
+      // projects the OPEN incident atomically inside this CAS update — the
+      // incident anchor (trigger_check_id, outage start) is created by the
+      // same statement, so no legacy fixture insert is needed.
       await db.d1
         .prepare("UPDATE monitor_state SET status='down',state_version=1,last_evaluated_scheduled_for=?2,last_checked_at=?2,last_reason_code='timeout' WHERE monitor_id='m' AND state_version=0")
         .bind(now, "2026-12-08T11:50:00.000Z")
         .run();
-      await db.d1
-        .prepare(
-          "INSERT INTO incidents(id,monitor_id,status,opened_at,first_failure_at,open_reason_code,created_at,updated_at) VALUES('i1','m','open',?2,?3,'timeout',?2,?2)",
-        )
-        .bind(now, "2026-12-08T11:50:01.000Z", "2026-12-08T11:50:00.000Z")
-        .run();
-      await applyProposal(db); // legacy incident baseline, now install private integration schema
+      await applyProposal(db); // contract already installed by migration 0003; verifies and no-ops
       const summary = await readHubSummary(
         { ...db.env, HUB_INTEGRATION_ENABLED: "true", UPTIME_SOURCE_GENERATION: "fixture-generation-01" },
         new Date("2026-12-08T12:00:00.000Z"),
@@ -338,8 +345,16 @@ describe("Hub Uptime integration proposal", () => {
       }
       // Active downtime carries its start (first failure of the incident).
       expect(summary.down).toHaveLength(1);
-      expect(summary.down[0].incidentId).toBe("i1");
+      const incident = await db.d1
+        .prepare("SELECT id,opened_at,trigger_check_id FROM incidents WHERE monitor_id='m' AND status='open'")
+        .first<{ id: string; opened_at: string; trigger_check_id: string }>();
+      expect(incident).toBeTruthy();
+      expect(summary.down[0].incidentId).toBe(incident!.id);
       expect(summary.down[0].incidentStartedAt).toBe("2026-12-08T11:50:00.000Z");
+      // The trigger anchored the outage start; with no check_results row in
+      // this fixture the check anchor stays honestly NULL (never guessed).
+      expect(incident!.opened_at).toBe("2026-12-08T11:50:00.000Z");
+      expect(incident!.trigger_check_id).toBeNull();
     } finally {
       await disposeTestDb(db.mf);
     }
