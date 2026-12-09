@@ -26,6 +26,21 @@
   "compatibility_date": "2026-09-05",
   "workers_dev": false,
   "preview_urls": false,
+  // Gate 2 (activation): the single minute cron drives the bounded staging
+  // check pipeline (synthetic targets only) and the scheduler tick's
+  // finally-block delivers outbox events to the Hub receiver.
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
+  // Same-account private service binding to the staging Hub receiver.
+  // Staging pair ONLY — production and staging must never connect.
+  "services": [
+    {
+      "binding": "HUB_EVENT_SINK",
+      "service": "monitor-hub-staging",
+      "entrypoint": "UptimeEventSink"
+    }
+  ],
   // Staging D1 (created 2026-12-09, WEUR — same region as production).
   "d1_databases": [
     {
@@ -53,7 +68,13 @@
     "RAW_CHECK_RETENTION_DAYS": "7",
     "HOURLY_RETENTION_DAYS": "90",
     "DAILY_RETENTION_DAYS": "730",
-    "APP_VERSION": "0.1.0+staging"
+    "APP_VERSION": "0.1.0+staging",
+    // Gate 2 (activation): identical NON-SECRET generation on BOTH staging
+    // Workers (monitor-hub-staging carries the same value). Pinned on first
+    // enabled use; changing it requires an explicit evidence-preserving
+    // rebaseline (docs/HUB-INTEGRATION.md restore fence).
+    "UPTIME_SOURCE_GENERATION": "staging-cfmon-v1-20261209",
+    "HUB_INTEGRATION_ENABLED": "true"
   },
   "queues": {
     "producers": [
