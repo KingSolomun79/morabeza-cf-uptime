@@ -9,6 +9,19 @@
 **Production hostname:** `https://uptime.morabeza.digital`  
 **Last specification update:** 2026-09-05
 
+> **Amendment (2026-12-09, owner-ratified):** the no-staging provisions below
+> (§4 item 10, §7 provisioning note, Phase 8 note, acceptance checklist, and
+> §40 implementation rule 6) are amended by explicit owner decision to permit
+> the **minimum required reusable CF Monitor V1 staging resources** (Hub
+> `monitor-hub-staging` + Uptime `morabeza-cf-uptime-staging` Workers, one
+> staging D1 database per application, and the Uptime staging queue/DLQ, plus
+> same-account private service bindings) for the CF Monitor V1 operational
+> acceptance. This authorization is scoped to CF Monitor V1 only; it does not
+> authorize staging resources for any other repository or purpose, and
+> staging applications must never bind production databases, queues, email
+> services, or other production resources. Public exposure stays disabled by
+> default.
+
 ---
 
 ## 1. Purpose of this document
@@ -100,7 +113,7 @@ These decisions are approved and are not optional for V1.
 7. The same Worker may be both Queue producer and Queue consumer.
 8. **Cloudflare Email Service** is the only primary email provider in V1.
 9. **Cloudflare Access** protects the private application and private API.
-10. There are **no Cloudflare staging resources**. Development and automated tests use local Cloudflare emulation. Only production resources are created remotely.
+10. There are **no Cloudflare staging resources** outside the CF Monitor V1 staging authorization (2026-12-09 amendment above). Development and automated tests use local Cloudflare emulation. Only production resources and the authorized CF Monitor V1 staging resources are created remotely.
 11. **Cloudflare Workflows are not needed for V1.**
 12. No VPS, container, n8n, Supabase, Firebase, external database, Resend, or SMTP2Go is required.
 13. A separate tiny GitHub Upptime repository is added only after the production Cloudflare monitor is stable.
@@ -186,7 +199,7 @@ wrangler queues create morabeza-cf-uptime-checks
 wrangler queues create morabeza-cf-uptime-checks-dlq
 ```
 
-Do not create `*-staging` D1 databases, Queues, Workers, or hostnames.
+Do not create `*-staging` D1 databases, Queues, Workers, or hostnames — except the CF Monitor V1 staging resources explicitly authorized by the 2026-12-09 amendment (staging never binds production resources; no public staging exposure).
 
 ---
 
@@ -2185,7 +2198,7 @@ Owner/admin actions:
 10. deploy Worker/custom domain;
 11. run production smoke gate.
 
-No staging resource is created.
+No staging resource is created by production provisioning; CF Monitor V1 staging resources are provisioned separately under the 2026-12-09 amendment and are never bound to production resources.
 
 ## Phase 9 — Initial monitor rollout
 
@@ -2381,7 +2394,7 @@ V1 is production-ready only when all of the following are true.
 - [ ] D1 is canonical state store.
 - [ ] Queue executes checks.
 - [ ] Main Queue has DLQ.
-- [ ] No remote staging resources exist.
+- [ ] No remote staging resources exist outside the authorized, isolated CF Monitor V1 staging pair (2026-12-09 amendment); no staging resource binds production resources.
 
 ## Access/security
 
@@ -2450,7 +2463,7 @@ V1 is production-ready only when all of the following are true.
 3. Do not fork/copy Nanasi source.
 4. Prefer the simplest Cloudflare-native implementation that satisfies this spec.
 5. Do not introduce a new service when a listed Cloudflare primitive already solves the need.
-6. Do not create staging Cloudflare resources.
+6. Do not create staging Cloudflare resources outside the authorized CF Monitor V1 staging scope (2026-12-09 amendment).
 7. Do not create production resources until the code is locally testable and the owner action gate is reached.
 8. Do not hide retries or mutate uptime semantics without tests.
 9. Every side effect must be idempotent.
