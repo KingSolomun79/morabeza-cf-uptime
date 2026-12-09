@@ -37,7 +37,11 @@
   "services": [
     {
       "binding": "HUB_EVENT_SINK",
-      "service": "monitor-hub-staging",
+      // TEMPORARY retry/backlog verification (S-20261209-STAGING-01):
+      // deliberately points at a NONEXISTENT service so deliveries fail
+      // with bounded backoff. Reverted by the next commit; never ship
+      // this value.
+      "service": "monitor-hub-staging-missing",
       "entrypoint": "UptimeEventSink"
     }
   ],
