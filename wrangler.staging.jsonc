@@ -73,7 +73,11 @@
     // Workers (monitor-hub-staging carries the same value). Pinned on first
     // enabled use; changing it requires an explicit evidence-preserving
     // rebaseline (docs/HUB-INTEGRATION.md restore fence).
-    "UPTIME_SOURCE_GENERATION": "staging-cfmon-v1-20261209",
+    // TEMPORARY generation-mismatch verification (S-20261209-STAGING-01):
+    // deliberately ROTATED generation simulating a restored source. Paired
+    // with a one-time staging-DB pin reset; reverted by the next commit.
+    // Never ship a value other than the Hub-pinned generation.
+    "UPTIME_SOURCE_GENERATION": "staging-cfmon-v1-mismatch1",
     "HUB_INTEGRATION_ENABLED": "true"
   },
   "queues": {
